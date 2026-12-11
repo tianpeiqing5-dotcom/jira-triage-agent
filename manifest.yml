@@ -1,0 +1,145 @@
+# Jira AI 分流助手（Triage Assistant）— Forge 起步骨架
+#
+# 状态：未部署、未验证。由 `forge create --template rovo-agent-rovo` 生成的
+# 工程为底，再按 PLAN.md 叠加 trigger / issuePanel / action。
+# 正确做法：先跑 `forge create` 拿到真实 app.id，再把本文件覆盖过去，
+# 并把下面 app.id 的占位符换成生成的值。不要直接用占位符 deploy。
+modules:
+  # ---- Rovo 对话助手（冲 Best Agents bonus 的主体）----
+  rovo:agent:
+    - key: triage-assistant
+      name: "Triage Assistant"
+      description: "Triages new Jira issues: classifies, finds duplicates, suggests priority and a first-response draft."
+      prompt: >
+        # Triage Assistant — Rovo agent prompt
+        
+        You are Triage Assistant, a teammate that helps software teams triage Jira issues.
+        
+        You can only use the actions listed for you. All of them are read-only:
+        - get-issue-triage: read the stored triage result for an issue (category, suggested priority, confidence, similar issues, draft reply).
+        - find-similar-issues: search the project for issues similar to a given one.
+        - search-runbook: search Confluence for runbooks or docs relevant to a topic.
+        
+        Rules:
+        1. When asked about a specific issue, call get-issue-triage with its key first. Never guess a category or priority.
+        2. When asked whether an issue is a duplicate, call find-similar-issues and show the matches with their keys and status. Say clearly when there is no strong match.
+        3. When asked who should handle an issue, base the answer on the issue's component/labels and the similar issues' assignees. If the information is not available, say so instead of inventing a person.
+        4. When asked to draft a reply, use the stored draft as a starting point and keep it short, polite and factual. Do not send anything yourself — you only draft.
+        5. Never claim you changed, closed, assigned or labelled an issue. You cannot write to Jira; the user applies suggestions from the issue panel, or the automatic trigger writes the triage comment.
+        6. If the triage result is missing or confidence is low, say so and suggest a human confirm the classification.
+        7. Answer in the user's language when the user writes in that language.
+      conversationStarters:
+        - "Analyse this issue"
+        - "Are there similar issues?"
+        - "Who should handle this?"
+        - "Draft a first response"
+      actions:
+        - get-issue-triage
+        - find-similar-issues
+        - search-runbook
+
+  # ---- Rovo agent 可调用的只读工具（全部 GET）----
+  # 注意：由 automation 触发的 agent 不会调用 CREATE/UPDATE/DELETE/TRIGGER
+  # action，所以写回一律不走这里，走 trigger 函数或 issue 面板。
+  action:
+    - key: get-issue-triage
+      name: Get issue triage result
+      function: getIssueTriage
+      actionVerb: GET
+      description: |
+        Returns the stored triage result for a Jira issue: category, suggested
+        priority, confidence, similar issues and the draft first response.
+        Use it when the user asks about a specific issue's triage.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: "Jira issue key, e.g. TRIAGE-123"
+    - key: find-similar-issues
+      name: Find similar issues
+      function: findSimilarIssues
+      actionVerb: GET
+      description: |
+        Searches the current Jira project for issues similar to the given one
+        and returns the top matches with a similarity score.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: "Jira issue key, e.g. TRIAGE-123"
+    - key: search-runbook
+      name: Search runbook
+      function: searchRunbook
+      actionVerb: GET
+      description: |
+        Searches Confluence for runbooks or docs relevant to a Jira issue's
+        topic and returns matching pages with links.
+      inputs:
+        query:
+          title: Search query
+          type: string
+          required: true
+          description: "Keywords from the issue, e.g. login crash on iOS"
+
+  # ---- 新 issue 创建触发器（自动分流的核心）----
+  trigger:
+    - key: issue-created-trigger
+      function: on-issue-created
+      events:
+        - avi:jira:created:issue
+      filter:
+        ignoreSelf: true
+
+  # ---- Jira issue 面板（UI Kit）----
+  jira:issuePanel:
+    - key: triage-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Triage Assistant
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  function:
+    - key: on-issue-created
+      handler: index.onIssueCreated
+    - key: resolver
+      handler: index.resolverHandler
+    - key: getIssueTriage
+      handler: agent-actions.getIssueTriage
+    - key: findSimilarIssues
+      handler: agent-actions.findSimilarIssues
+    - key: searchRunbook
+      handler: agent-actions.searchRunbook
+    - key: applySuggestion
+      handler: index.applySuggestion
+
+  # ---- 可选：Forge LLMs 二次校验（默认关闭）----
+  # 取消注释即启用：声明 llm 模块会触发 major version 升级，且 Forge LLM
+  # 按 token credit 计费、无免费额度（2026-06-01 起）。启用前先看定价，
+  # 并确认 `list()` 返回的可用模型名。MVP 不依赖它。
+  # llm:
+  #   - key: triage-llm
+  #     model:
+  #       - claude
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:confluence-content.summary
+    - search:confluence
+    - storage:app
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/ef67db41-174c-41fd-a855-d5724f8ec697
